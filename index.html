@@ -1,0 +1,338 @@
+<!--
+GitHub Pages Single-file Blog (index.html)
+
+How it works (short):
+- This is a single-page static app that reads/writes markdown files in a GitHub repo using the GitHub REST API.
+- Posts are stored in a folder (default: "posts") in your repo as markdown files (slugified-title.md).
+- To perform create/edit/delete you must provide a GitHub Personal Access Token (PAT) with 'repo' scope (or repo:public_repo for public repos).
+- The token is stored in sessionStorage/localStorage in your browser only (not sent anywhere else).
+- After entering token, you can optionally "lock" the site to the detected GitHub username to ensure only your account can be used.
+
+Security notes:
+- Because GitHub Pages is static, the only practical way to perform real repo changes from the browser is to use a PAT. That PAT must be kept secret. DON'T SHARE IT.
+- If you want a more secure setup (no PAT in browser), run a small server-side component to hold credentials and do the GitHub API calls (not provided here).
+
+Deployment:
+1. Create a new GitHub repository (or use an existing one).
+2. Put this file at the repository root named index.html.
+3. In the repo Settings -> Pages -> Source set branch to 'main' (or 'gh-pages') and root folder '/'. Save.
+4. Your site will be published at https://<your-username>.github.io/<repo>/ (or user/ org pages if named <username>.github.io).
+
+Personal Access Token (PAT):
+- Create it at: https://github.com/settings/tokens
+- Recommended scopes: repo (for private repos) OR public_repo (for public-only updates). If creating issues/rendering markdown via API you can use minimal scopes but for CRUD in repo you need repo access.
+- After creating the token, paste it into Settings -> Personal Token field on the site UI.
+
+Usage:
+- Enter Owner (github username or org), Repo name, Branch (default 'main'), and Folder name (default 'posts').
+- Paste PAT.
+- Click Save & Test (the app will fetch /user and confirm token works).
+- Use New Post to create a post. Use Edit/Delete for existing posts.
+
+Caveats:
+- If you use a branch-name other than default or a repo with branch protection rules that require reviews, direct pushes may be blocked.
+- If you want to use signed commits or GitHub Actions to process posts, integrate separately.
+
+-->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Minimal GitHub-Pages Blog (CRUD)</title>
+  <style>
+    :root{
+      --bg:#0b0b0b; --panel:#111; --muted:#9aa0a6; --accent:#ff9000; --accent2:#ffd000; --glass: rgba(255,255,255,0.03);
+      --mono:#e9e9e9; --card:#161616; --radius:14px; --shadow: 0 6px 24px rgba(0,0,0,0.6);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,#050505 0%, #0f0f0f 100%);color:var(--mono)}
+    .wrap{max-width:1100px;margin:36px auto;padding:28px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));border-radius:18px;box-shadow:var(--shadow);}
+    header{display:flex;align-items:center;gap:18px}
+    .logo{width:56px;height:56px;background:linear-gradient(135deg,var(--accent),var(--accent2));border-radius:12px;display:flex;align-items:center;justify-content:center;font-weight:700;color:#111}
+    h1{margin:0;font-size:20px}
+    p.lead{margin:0;color:var(--muted);font-size:13px}
+    .grid{display:grid;grid-template-columns:320px 1fr;gap:20px;margin-top:20px}
+    .sidebar{background:var(--panel);padding:18px;border-radius:12px}
+    .main{background:linear-gradient(180deg,var(--card), #101010);padding:18px;border-radius:12px}
+    .btn{display:inline-block;padding:10px 14px;border-radius:10px;background:linear-gradient(90deg,var(--accent),var(--accent2));color:#111;font-weight:600;text-decoration:none;cursor:pointer;border:none}
+    .ghost{background:transparent;border:1px solid rgba(255,255,255,0.06);color:var(--mono)}
+    .muted{color:var(--muted);font-size:13px}
+    input,textarea,select{width:100%;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:transparent;color:var(--mono);outline:none}
+    .post-list{margin-top:14px;display:flex;flex-direction:column;gap:8px}
+    .post-card{padding:12px;border-radius:10px;background:linear-gradient(180deg, rgba(255,255,255,0.015), transparent);display:flex;justify-content:space-between;align-items:center}
+    .meta{font-size:12px;color:var(--muted)}
+    .controls{display:flex;gap:8px}
+    .editor{display:flex;flex-direction:column;gap:10px}
+    textarea{min-height:240px;font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, "Roboto Mono", monospace;background:rgba(0,0,0,0.25)}
+    .row{display:flex;gap:10px}
+    .small{font-size:12px;padding:8px 10px;border-radius:8px}
+    .danger{background:transparent;border:1px solid rgba(255,70,70,0.2);color:#ff8b8b}
+    .toast{position:fixed;right:20px;bottom:20px;background:#121212;padding:12px 16px;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,0.6);border:1px solid rgba(255,255,255,0.03)}
+    .flex{display:flex;align-items:center;gap:10px}
+    .preview{padding:12px;border-radius:10px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));min-height:180px}
+    footer{margin-top:18px;color:var(--muted);font-size:13px}
+    @media(max-width:900px){.grid{grid-template-columns:1fr;}.sidebar{order:2}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="logo">B</div>
+      <div>
+        <h1>Static GitHub-Pages Blog — CRUD</h1>
+        <p class="lead">Black, white, grayscale with orange & yellow accents. Use a GitHub token to manage posts in your repo.</p>
+      </div>
+      <div style="margin-left:auto" id="userBadge"></div>
+    </header>
+
+    <div class="grid">
+      <aside class="sidebar">
+        <h3>Settings</h3>
+        <div style="margin-top:8px">
+          <label class="muted">Owner (username/org)</label>
+          <input id="owner" placeholder="your-github-username" />
+          <label class="muted">Repository</label>
+          <input id="repo" placeholder="my-blog-repo" />
+          <label class="muted">Branch</label>
+          <input id="branch" placeholder="main" value="main" />
+          <label class="muted">Posts folder</label>
+          <input id="folder" placeholder="posts" value="posts" />
+          <label class="muted">Personal Access Token (PAT)</label>
+          <input id="token" placeholder="paste PAT here (keeps in localStorage)" />
+          <div style="margin-top:8px;display:flex;gap:8px">
+            <button class="btn" id="saveBtn">Save & Test</button>
+            <button class="ghost small" id="clearBtn">Clear</button>
+          </div>
+          <div style="margin-top:10px" id="testResult"></div>
+        </div>
+
+        <hr style="margin:12px 0;border:none;border-top:1px solid rgba(255,255,255,0.03)"/>
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div>
+            <div class="muted">Locked to</div>
+            <div id="lockedUser">—</div>
+          </div>
+          <div>
+            <button class="small ghost" id="lockBtn">Lock to this user</button>
+          </div>
+        </div>
+
+        <hr style="margin:12px 0;border:none;border-top:1px solid rgba(255,255,255,0.03)"/>
+        <div>
+          <div class="muted">Quick actions</div>
+          <div style="margin-top:8px;display:flex;gap:8px">
+            <button class="small" id="newPostBtn">New Post</button>
+            <button class="small ghost" id="refreshBtn">Refresh</button>
+          </div>
+        </div>
+
+        <div class="post-list" id="postsList" style="margin-top:14px">
+          <!-- posts will be listed here -->
+        </div>
+      </aside>
+
+      <main class="main">
+        <div id="mainContent">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div>
+              <h2 id="postTitle">Welcome</h2>
+              <div class="meta" id="postMeta">Select a post or create a new one</div>
+            </div>
+            <div class="controls">
+              <button class="ghost small" id="editBtn">Edit</button>
+              <button class="danger small" id="delBtn">Delete</button>
+            </div>
+          </div>
+
+          <div style="margin-top:12px;display:flex;gap:12px">
+            <div style="flex:1">
+              <div class="preview" id="postContent">This is a minimal blog that stores markdown files in your repo.</div>
+            </div>
+            <div style="width:360px">
+              <div class="editor" id="editor" style="display:none">
+                <input id="editTitle" placeholder="Title" />
+                <input id="editSlug" placeholder="slug (optional)" />
+                <textarea id="editBody" placeholder="# Hello\nWrite markdown here"></textarea>
+                <div style="display:flex;gap:8px">
+                  <button class="btn" id="savePostBtn">Save post</button>
+                  <button class="ghost small" id="cancelEditBtn">Cancel</button>
+                </div>
+              </div>
+              <div style="margin-top:12px">
+                <div class="muted">Preview</div>
+                <div id="mdPreview" class="preview" style="margin-top:8px"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <footer>
+          Built for GitHub Pages · Posts are markdown files in your repo · Use a PAT with care
+        </footer>
+      </main>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" style="display:none"></div>
+
+  <script>
+    // Minimal SPA + Github API interactions
+    const $ = (id)=>document.getElementById(id);
+    const state = {
+      owner: localStorage.getItem('gh_owner')||'',
+      repo: localStorage.getItem('gh_repo')||'',
+      branch: localStorage.getItem('gh_branch')||'main',
+      folder: localStorage.getItem('gh_folder')||'posts',
+      token: localStorage.getItem('gh_token')||'',
+      user: localStorage.getItem('gh_user')||'',
+      lockedUser: localStorage.getItem('gh_lockedUser')||'',
+      posts: [],
+      current: null
+    }
+
+    // init UI
+    $('owner').value = state.owner
+    $('repo').value = state.repo
+    $('branch').value = state.branch
+    $('folder').value = state.folder
+    $('token').value = state.token
+    $('lockedUser').innerText = state.lockedUser || '—'
+    if(state.user) $('userBadge').innerText = state.user
+
+    function toast(msg, t=3000){ const el=$('toast'); el.innerText=msg; el.style.display='block'; setTimeout(()=>el.style.display='none',t);} 
+
+    function authHeaders(){ return state.token? { 'Authorization': 'token '+state.token, 'Accept':'application/vnd.github.v3+json' } : {} }
+
+    async function testToken(){
+      if(!state.token) return showTest('No token provided', false)
+      try{
+        const res = await fetch('https://api.github.com/user', {headers: authHeaders()})
+        if(res.status===200){ const data=await res.json(); state.user=data.login; $('userBadge').innerText = data.login; localStorage.setItem('gh_user', data.login); showTest('Token OK — detected user: '+data.login, true); }
+        else{ const txt = await res.text(); showTest('Token test failed: '+res.status, false) }
+      }catch(e){ showTest('Token test error: '+e.message, false) }
+    }
+    function showTest(msg,ok){ $('testResult').innerText = msg; $('testResult').style.color = ok? 'var(--accent2)':'#ff8b8b' }
+
+    async function saveSettings(){ state.owner=$('owner').value.trim(); state.repo=$('repo').value.trim(); state.branch=$('branch').value.trim()||'main'; state.folder=$('folder').value.trim()||'posts'; state.token=$('token').value.trim();
+      localStorage.setItem('gh_owner', state.owner); localStorage.setItem('gh_repo', state.repo); localStorage.setItem('gh_branch', state.branch); localStorage.setItem('gh_folder', state.folder); localStorage.setItem('gh_token', state.token);
+      await testToken(); await loadPosts(); toast('Settings saved');
+    }
+
+    function clearSettings(){ localStorage.removeItem('gh_token'); localStorage.removeItem('gh_owner'); localStorage.removeItem('gh_repo'); localStorage.removeItem('gh_branch'); localStorage.removeItem('gh_folder'); state.token=''; state.owner=''; state.repo=''; state.branch='main'; state.folder='posts'; $('owner').value=''; $('repo').value=''; $('branch').value='main'; $('folder').value='posts'; $('token').value=''; $('userBadge').innerText=''; $('lockedUser').innerText='—'; localStorage.removeItem('gh_lockedUser'); toast('Cleared'); }
+
+    async function listFiles(){
+      if(!state.owner||!state.repo) return [];
+      const path = encodeURIComponent(state.folder);
+      const url = `https://api.github.com/repos/${state.owner}/${state.repo}/contents/${path}?ref=${state.branch}`
+      const res = await fetch(url, {headers: authHeaders()});
+      if(res.status===200){ const data=await res.json(); return data.filter(f=>f.type==='file').sort((a,b)=>b.sha.localeCompare(a.sha)); }
+      else return [];
+    }
+
+    function slugify(s){ return s.toLowerCase().trim().replace(/[^a-z0-9]+/g,'-').replace(/(^-|-$)/g,'') }
+
+    async function loadPosts(){ $('postsList').innerHTML = '<div class="muted">Loading...</div>';
+      try{
+        const files = await listFiles(); state.posts = files.map(f=>({name:f.name,path:f.path,sha:f.sha,url:f.download_url})); renderPosts();
+      }catch(e){ $('postsList').innerHTML = '<div class="muted">Failed to load</div>' }
+    }
+
+    function renderPosts(){ const el=$('postsList'); el.innerHTML=''; if(!state.posts.length) { el.innerHTML='<div class="muted">No posts in folder. Create one.</div>'; return }
+      state.posts.forEach(p=>{
+        const d = document.createElement('div'); d.className='post-card';
+        const left = document.createElement('div'); left.innerHTML = `<div style="font-weight:600">${p.name.replace(/\.md$/,'')}</div><div class="meta">${p.path}</div>`;
+        const right = document.createElement('div'); right.className='controls';
+        const vbtn = document.createElement('button'); vbtn.className='small ghost'; vbtn.innerText='Open'; vbtn.onclick=()=>openPost(p);
+        const ebtn = document.createElement('button'); ebtn.className='small'; ebtn.innerText='Edit'; ebtn.onclick=()=>openEditorFor(p);
+        right.appendChild(vbtn); right.appendChild(ebtn);
+        d.appendChild(left); d.appendChild(right); el.appendChild(d);
+      })
+    }
+
+    async function openPost(p){ if(p.url){ const res = await fetch(p.url); const text = await res.text(); state.current = {...p, body:text}; showPost(); }
+      else{ toast('Cannot open file') }
+    }
+
+    function showPost(){ if(!state.current) { $('postTitle').innerText='Welcome'; $('postContent').innerText='Select a post'; $('postMeta').innerText=''; return }
+      const name = state.current.name.replace(/\.md$/,''); $('postTitle').innerText = name; $('postMeta').innerText = state.current.path;
+      // render markdown using GitHub's markdown API
+      renderMarkdown(state.current.body, $('postContent'));
+      $('editor').style.display='none'; $('postContent').style.display='block';
+    }
+
+    async function renderMarkdown(md, container){ try{
+        const res = await fetch('https://api.github.com/markdown', {method:'POST', headers: {...authHeaders(),'Content-Type':'application/json'}, body: JSON.stringify({text: md, mode:'gfm'})});
+        if(res.status===200){ const html = await res.text(); container.innerHTML = html }
+        else{ container.innerText = md }
+      }catch(e){ container.innerText = md }
+    }
+
+    function openEditorFor(p){ if(!p){ // new post
+        state.current = null; $('editTitle').value=''; $('editSlug').value=''; $('editBody').value=''; $('postTitle').innerText='New Post'; $('postMeta').innerText=''; $('editor').style.display='flex'; $('postContent').style.display='none'; $('mdPreview').innerHTML=''; return }
+      openPost(p).then(()=>{
+        // prepare edit fields
+        const titleGuess = state.current.name.replace(/\.md$/,'').replace(/-/g,' ');
+        $('editTitle').value = titleGuess; $('editSlug').value = state.current.name.replace(/\.md$/,''); $('editBody').value = state.current.body; $('editor').style.display='flex'; $('postContent').style.display='none'; updatePreview();
+      })
+    }
+
+    function updatePreview(){ const md = $('editBody').value||''; fetch('https://api.github.com/markdown', {method:'POST', headers: {...authHeaders(),'Content-Type':'application/json'}, body: JSON.stringify({text: md, mode:'gfm'})}).then(r=>r.ok?r.text():Promise.resolve(md)).then(html=>$('mdPreview').innerHTML=html).catch(_=>$('mdPreview').innerText=md)}
+
+    async function savePost(){ const title = $('editTitle').value.trim() || 'untitled'; let slug = $('editSlug').value.trim() || slugify(title); if(!slug.endsWith('.md')) slug = slug + '.md'; const body = $('editBody').value || '';
+      const path = `${state.folder}/${slug}`;
+      // check if exists
+      const existing = state.posts.find(p=>p.path===path || p.name===slug);
+      const contentB64 = btoa(unescape(encodeURIComponent(body)));
+      const payload = { message: `Blog: save ${slug}`, content: contentB64, branch: state.branch };
+      if(existing) payload.sha = existing.sha;
+      const url = `https://api.github.com/repos/${state.owner}/${state.repo}/contents/${encodeURIComponent(path)}`
+      try{
+        const res = await fetch(url, { method:'PUT', headers: {...authHeaders(), 'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+        if(res.status===201 || res.status===200){ const data = await res.json(); toast('Saved'); await loadPosts(); // open saved
+          const p = {name: data.content.name, path: data.content.path, sha: data.content.sha, url: data.content.download_url}; openPost(p);
+        } else { const txt = await res.text(); toast('Save failed: '+res.status); console.error(txt) }
+      }catch(e){ toast('Save error '+e.message) }
+    }
+
+    async function deleteCurrent(){ if(!state.current) return toast('No post selected'); if(!confirm('Delete this post? This will remove the file from the repo.')) return;
+      const url = `https://api.github.com/repos/${state.owner}/${state.repo}/contents/${encodeURIComponent(state.current.path)}`;
+      const payload = { message: `Blog: delete ${state.current.name}`, sha: state.current.sha, branch: state.branch };
+      try{
+        const res = await fetch(url, { method:'DELETE', headers: {...authHeaders(), 'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+        if(res.status===200){ toast('Deleted'); state.current=null; await loadPosts(); showPost(); }
+        else{ const txt = await res.text(); toast('Delete failed: '+res.status); console.error(txt) }
+      }catch(e){ toast('Delete error '+e.message) }
+    }
+
+    // helpers
+    $('saveBtn').onclick = saveSettings;
+    $('clearBtn').onclick = clearSettings;
+    $('refreshBtn').onclick = loadPosts;
+    $('newPostBtn').onclick = ()=>openEditorFor(null);
+    $('savePostBtn').onclick = savePost;
+    $('cancelEditBtn').onclick = ()=>{ $('editor').style.display='none'; $('postContent').style.display='block'; }
+    $('editBtn').onclick = ()=>{ if(state.current) openEditorFor(state.current); else toast('Select a post') }
+    $('delBtn').onclick = deleteCurrent;
+    $('editBody').addEventListener('input', updatePreview);
+    $('token').addEventListener('paste', (e)=>{ setTimeout(()=>{$('token').value = $('token').value.trim()},50) })
+    $('lockBtn').onclick = ()=>{ if(!state.user) return toast('No user detected. Save token first.'); state.lockedUser = state.user; localStorage.setItem('gh_lockedUser', state.lockedUser); $('lockedUser').innerText = state.lockedUser; toast('Locked to '+state.lockedUser) }
+
+    // on load
+    (async ()=>{ if(state.token) await testToken(); await loadPosts(); })();
+
+    // Basic protection: before any write, ensure token exists and optionally check locked user
+    // Wrap fetch to check lock for write methods
+    const originalFetch = window.fetch;
+    window.fetch = async (...args)=>{
+      const method = args[1] && args[1].method ? args[1].method.toUpperCase() : 'GET';
+      if(['PUT','POST','PATCH','DELETE'].includes(method)){
+        if(!state.token) throw new Error('No token stored. Save settings first.');
+        if(state.lockedUser && state.user && state.user !== state.lockedUser) throw new Error('Token user mismatch.');
+      }
+      return originalFetch(...args);
+    }
+  </script>
+</body>
+</html>
